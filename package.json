@@ -22,6 +22,8 @@
     "evaluate": "tsx src/training/evaluate.ts",
     "solve": "tsx src/equilibrium/solve.ts",
     "estimate": "tsx src/analysis/winEstimatorDemo.ts",
+    "matchtable": "tsx src/analysis/buildMatchTable.ts",
+    "advise": "tsx src/analysis/adviseDemo.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

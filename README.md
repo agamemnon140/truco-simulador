@@ -34,6 +34,10 @@ configurável para trocar de variante e de formato.
   domina) com **piso de 50%**: **ganha de todas**, inclusive da m4 (~52% em
   sementes novas).
 - Formatos: duplas (2v2), mano a mano (1v1) e trios (3v3).
+- **Modo conselheiro** (`web/advisor.html`): monte um cenário completo (cartas,
+  placar e estado do truco) e receba o **curso de ação recomendado** — qual
+  carta jogar, trucar/aceitar/correr/aumentar, jogar ou correr da mão de onze —
+  com P(vencer a mão), a **distribuição de pontos** e a **P(vencer o jogo)**.
 
 ## Como rodar
 
@@ -50,6 +54,10 @@ npm test           # bateria de testes (regras, vazas, apostas, mão de onze...)
 # Bots evolutivos (algoritmo genético)
 npm run train      # evolui melhorada_N vs inocente (escada/hall of fame)
 npm run evaluate   # mede a força do genoma vs inocente em sementes novas
+
+# Conselheiro
+npm run advise     # demo do conselheiro em três cenários de sanidade
+npm run matchtable # regenera a tabela de partida (P de vencer o jogo por placar)
 ```
 
 ### Versão HTML (assistir bots no navegador)
@@ -72,6 +80,37 @@ npm run build:web   # gera o index.html (autossuficiente) e web/truco.bundle.js
 > para servir via HTTP / GitHub Pages). O `index.html` da raiz é a versão de
 > arquivo único para abrir direto.
 ```
+
+### Conselheiro (web/advisor.html): "o que eu faço agora?"
+
+Página irmã da calculadora (`web/calc.html`), mas com o cenário **completo**:
+além das cartas (vira, assentos, vazas, sua mão), entram o **placar** e o
+**estado do truco** (valor aceito, quem pediu por último, proposta pendente
+para você responder, mão de onze com consulta à mão do parceiro).
+
+Para cada **ação legal** — cada carta distinta, pedir/aumentar o truco,
+aceitar, correr, jogar ou correr da mão de onze — o conselheiro estima por
+Monte Carlo (mundos consistentes com o que você viu, `melhorada_5` jogando
+todos os assentos dali em diante, inclusive você):
+
+- **P(vencer a mão)** e a **distribuição de pontos** (+3 com 42%, −1 com 20%…);
+- **P(vencer o jogo)**: a distribuição de pontos é convoluída com uma **tabela
+  de partida** pré-computada (`npm run matchtable`: milhares de mãos
+  `melhorada_5` × `melhorada_5` por estado de placar, resolvidas de trás para
+  frente, mão de onze incluída).
+
+O **ranking é por P(vencer o jogo)** — que não é o mesmo que maximizar pontos
+da mão: perdendo de 8×10 diante de um truco, a resposta que maximiza a chance
+na partida pode ser **aumentar** (blefe desesperado), e com 11 pontos correr do
+risco pode ser ótimo. `npm run advise` roda três cenários de demonstração.
+
+Abra `web/advisor.html` (com `web/truco.bundle.js` ao lado, gerado por
+`npm run build:web`) ou acesse pela página publicada no GitHub Pages em
+`/web/advisor.html`.
+
+> Ressalvas: as probabilidades são condicionadas ao modelo (`melhorada_5` para
+> todos); o condicionamento das jogadas já observadas é uniforme (sem
+> likelihood-weighting), a mesma ressalva da calculadora.
 
 > Observação: `npm start` precisa de um **terminal real**. Rodar com a entrada
 > redirecionada (pipe) não funciona bem por causa de uma limitação do readline
@@ -121,11 +160,24 @@ src/
     render.ts    # formatação para o terminal
     main.ts      # ponto de entrada interativo
     demo.ts      # partida automática (bots)
+  analysis/
+    worlds.ts          # mundos consistentes com o que o herói viu (exato/MC)
+    rollout.ts         # playout por política SEM truco (calculadora)
+    bettingRollout.ts  # playout COM apostas a partir de estado parcial (conselheiro)
+    winEstimator.ts    # P(vencer a mão) por política
+    singleDummy.ts     # melhor carta sem clarividência
+    doubleDummy.ts     # jogo ótimo com cartas à vista (teto)
+    calcApi.ts         # API da calculadora (web/calc.html)
+    advise.ts          # CONSELHEIRO: ações legais + EV + convolução (advisor.html)
+    buildMatchTable.ts # gera a tabela de partida (npm run matchtable)
+    matchTable.json    # P(vencer o jogo | placar, mão) — comitada, entra no bundle
   web/
     browser-entry.ts  # simula uma partida e devolve o transcript (texto)
   index.ts       # exporta o core para reuso (ex.: web)
 web/
   index.html         # página estilo terminal (assistir bots)
+  calc.html          # calculadora de chance da mão (sem truco)
+  advisor.html       # conselheiro: cenário completo -> curso de ação
   truco.bundle.js    # bundle do motor para o navegador (gerado por build:web)
 ```
 

@@ -23,6 +23,19 @@ export { PERSONALITIES } from "../players/personalities.js";
 // os enums/utilitarios que a UI precisa para montar cartas e ler a manilha.
 export { calcScenario, CALC_POLICIES } from "../analysis/calcApi.js";
 export type { CalcScenario, CalcOptions, CalcResult } from "../analysis/calcApi.js";
+// Conselheiro (web/advisor.html): cenario completo (placar + apostas) -> curso
+// de acao recomendado, com P(mao), distribuicao de pontos e P(jogo).
+export { adviseScenario, convolveWithTable } from "../analysis/advise.js";
+export type {
+  AdviseScenario,
+  AdviseOptions,
+  AdviseResult,
+  AdviseAction,
+  ActionEval,
+  MatchTable,
+} from "../analysis/advise.js";
+export { loadMatchTable, MATCH_TABLE_DATA } from "../analysis/matchTable.js";
+
 export { Rank, Suit, cardToString } from "../core/types.js";
 export type { Card } from "../core/types.js";
 export { manilhaRank, cardStrength } from "../core/ranking.js";

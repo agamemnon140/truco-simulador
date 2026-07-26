@@ -538,7 +538,7 @@
     </div>
   </div>
 
-  <div id="version"><!--VERSION_START-->Truco v0.1.0 · 2026-06-07<!--VERSION_END--></div>
+  <div id="version"><!--VERSION_START-->Truco v0.1.0 · 2026-07-26<!--VERSION_END--></div>
 
   <script>
 "use strict";
@@ -565,14 +565,18 @@ var Truco = (() => {
   var index_exports = {};
   __export(index_exports, {
     CALC_POLICIES: () => CALC_POLICIES,
+    MATCH_TABLE_DATA: () => MATCH_TABLE_DATA,
     PERSONALITIES: () => PERSONALITIES,
     Rank: () => Rank,
     Suit: () => Suit,
     TRUCO_PAULISTA: () => TRUCO_PAULISTA,
+    adviseScenario: () => adviseScenario,
     calcScenario: () => calcScenario,
     cardStrength: () => cardStrength,
     cardToString: () => cardToString,
+    convolveWithTable: () => convolveWithTable,
     fmtCard: () => fmtCard,
+    loadMatchTable: () => loadMatchTable,
     manilhaRank: () => manilhaRank,
     playInteractive: () => playInteractive,
     resolveVaza: () => resolveVaza,
@@ -618,18 +622,18 @@ var Truco = (() => {
     Suit2["Paus"] = "paus";
     return Suit2;
   })(Suit || {});
-  var Rank = /* @__PURE__ */ ((Rank3) => {
-    Rank3["Quatro"] = "4";
-    Rank3["Cinco"] = "5";
-    Rank3["Seis"] = "6";
-    Rank3["Sete"] = "7";
-    Rank3["Dama"] = "Q";
-    Rank3["Valete"] = "J";
-    Rank3["Rei"] = "K";
-    Rank3["As"] = "A";
-    Rank3["Dois"] = "2";
-    Rank3["Tres"] = "3";
-    return Rank3;
+  var Rank = /* @__PURE__ */ ((Rank4) => {
+    Rank4["Quatro"] = "4";
+    Rank4["Cinco"] = "5";
+    Rank4["Seis"] = "6";
+    Rank4["Sete"] = "7";
+    Rank4["Dama"] = "Q";
+    Rank4["Valete"] = "J";
+    Rank4["Rei"] = "K";
+    Rank4["As"] = "A";
+    Rank4["Dois"] = "2";
+    Rank4["Tres"] = "3";
+    return Rank4;
   })(Rank || {});
   function cardsEqual(a, b) {
     return a.rank === b.rank && a.suit === b.suit;
@@ -3538,6 +3542,546 @@ var Truco = (() => {
       policies,
       doubleDummy,
       singleDummy
+    };
+  }
+
+  // src/analysis/bettingRollout.ts
+  function firstOpponentAfter2(seat, team, teamOfSeat) {
+    const n = teamOfSeat.length;
+    for (let k = 1; k < n; k++) {
+      const s = (seat + k) % n;
+      if (teamOfSeat[s] !== team) return s;
+    }
+    throw new Error("Nenhum adversario encontrado (mesa de uma equipe so?).");
+  }
+  async function playoutWorldWithBetting(view, hands, player, betting, flags, leader, openingProposal) {
+    const rules = view.rules;
+    const n = rules.numPlayers;
+    const vira = view.vira;
+    const manilha = manilhaRank(vira, rules);
+    const teamOfSeat = view.teamOfSeat;
+    const completedPlays = view.completedVazaPlays.map((v) => v.slice());
+    const completedResults = view.completedVazaResults.slice();
+    const startVaza = completedPlays.length;
+    let bet = { ...betting };
+    const valueNow = () => bet.level < 0 ? flags.effectiveBase : currentValue(bet, rules);
+    const partnerSeat = (seat) => {
+      for (let k = 1; k < n; k++) {
+        const s = (seat + k) % n;
+        if (teamOfSeat[s] === teamOfSeat[seat]) return s;
+      }
+      return -1;
+    };
+    const buildView = (seat, currentVazaPlays) => {
+      let partnerSignals;
+      const pSeat = partnerSeat(seat);
+      if (!flags.blind && pSeat >= 0) {
+        let oppBest = -1;
+        for (const p of currentVazaPlays) {
+          if (teamOfSeat[p.seat] !== teamOfSeat[seat]) {
+            const s = cardStrength(p.card, vira, rules);
+            if (s > oppBest) oppBest = s;
+          }
+        }
+        partnerSignals = partnerSignalsOf(hands[pSeat], vira, rules, oppBest);
+      }
+      return {
+        seat,
+        team: teamOfSeat[seat],
+        hand: hands[seat],
+        vira,
+        manilha,
+        rules,
+        scores: view.scores,
+        teamOfSeat,
+        completedVazaPlays: completedPlays,
+        completedVazaResults: completedResults,
+        currentVazaPlays,
+        handValue: valueNow(),
+        blind: flags.blind,
+        partnerSignals
+      };
+    };
+    const negotiate = async (starter, currentVazaPlays) => {
+      let proposer = starter;
+      for (; ; ) {
+        const lvl = nextLevel(bet, rules);
+        if (!lvl) return null;
+        const proposingTeam = teamOfSeat[proposer];
+        const proposal = {
+          proposer,
+          proposingTeam,
+          level: lvl.index,
+          name: lvl.name,
+          value: lvl.value,
+          forfeitValue: bet.level < 0 ? flags.effectiveBase : forfeitValueOnRun(bet, rules)
+        };
+        const responderSeat = firstOpponentAfter2(proposer, proposingTeam, teamOfSeat);
+        const canCounter = lvl.index < rules.bettingLevels.length - 1;
+        const response = await player.respondToRaise(
+          buildView(responderSeat, currentVazaPlays),
+          proposal,
+          canCounter
+        );
+        if (response === "run") {
+          return {
+            winner: proposingTeam,
+            points: proposal.forfeitValue,
+            reason: "run"
+          };
+        }
+        bet = acceptRaise(bet, proposingTeam, rules);
+        if (response === "accept" || isMaxed(bet, rules) || !canCounter) {
+          return null;
+        }
+        proposer = responderSeat;
+      }
+    };
+    if (openingProposal) {
+      const initialPlays = view.currentVazaPlays.length > 0 ? view.currentVazaPlays.map((p) => ({ ...p })) : [];
+      const outcome = await negotiate(openingProposal.proposerSeat, initialPlays);
+      if (outcome) return outcome;
+    }
+    for (let v = startVaza; v < rules.cardsPerPlayer; v++) {
+      const plays = v === startVaza ? view.currentVazaPlays.map((p) => ({ ...p })) : [];
+      for (let k = plays.length; k < n; k++) {
+        const seat = (leader + k) % n;
+        const team = teamOfSeat[seat];
+        for (; ; ) {
+          const allowRaise = !flags.noTruco && canPropose(bet, team, rules);
+          const action = await player.chooseAction(buildView(seat, plays), allowRaise);
+          if (action.type === "raise") {
+            if (!allowRaise) continue;
+            const outcome = await negotiate(seat, plays);
+            if (outcome) return outcome;
+            continue;
+          }
+          if (action.type === "fold") {
+            const oppSeat = firstOpponentAfter2(seat, team, teamOfSeat);
+            return {
+              winner: teamOfSeat[oppSeat],
+              points: valueNow(),
+              reason: "giveup"
+            };
+          }
+          const hand = hands[seat];
+          let idx = hand.findIndex((c) => cardsEqual(c, action.card));
+          if (idx < 0) idx = 0;
+          const card = hand[idx];
+          hand.splice(idx, 1);
+          plays.push({ seat, card });
+          break;
+        }
+      }
+      const result = resolveVaza(plays, vira, teamOfSeat, rules);
+      completedResults.push(result);
+      completedPlays.push(plays);
+      const decision = decideHand(completedResults, rules);
+      if (decision === "cancel") return { winner: null, points: 0, reason: "cancelled" };
+      if (decision !== "continue") {
+        return { winner: decision, points: valueNow(), reason: "vazas" };
+      }
+      if (result.winningSeat !== null) leader = result.winningSeat;
+    }
+    return { winner: null, points: 0, reason: "cancelled" };
+  }
+
+  // src/analysis/advise.ts
+  var RULES2 = TRUCO_PAULISTA;
+  var teamOf = (s) => s % 2;
+  var TEAM_OF_SEAT = [0, 1, 0, 1];
+  function deriveState(sc) {
+    const myTeam = teamOf(sc.seat);
+    const oppTeam = myTeam === 0 ? 1 : 0;
+    const { completedVazaPlays, completedVazaResults, currentVazaPlays, currentLeader: currentLeader3 } = buildPlays(sc, TEAM_OF_SEAT);
+    const acting = (currentLeader3 + currentVazaPlays.length) % RULES2.numPlayers;
+    const threshold = RULES2.pointsToWin - 1;
+    const onzeMine = sc.myScore === threshold;
+    const onzeOpp = sc.oppScore === threshold;
+    const onzeActive = RULES2.maoDeOnze && (onzeMine || onzeOpp);
+    const onzeBoth = onzeMine && onzeOpp;
+    const flags = {
+      noTruco: onzeActive,
+      blind: onzeBoth,
+      effectiveBase: onzeActive && !onzeBoth ? RULES2.maoDeOnzeValue : RULES2.baseValue
+    };
+    return {
+      betting: { level: sc.acceptedLevel, lastRaiser: sc.lastRaiserTeam },
+      flags,
+      currentLeader: currentLeader3,
+      acting,
+      completedVazaPlays,
+      completedResults: completedVazaResults,
+      currentVazaPlays,
+      myTeam,
+      oppTeam
+    };
+  }
+  function validateAdvise(sc, st) {
+    const max = RULES2.pointsToWin - 1;
+    for (const [nome, v] of [
+      ["meu placar", sc.myScore],
+      ["placar deles", sc.oppScore]
+    ]) {
+      if (!Number.isInteger(v) || v < 0 || v > max) {
+        throw new Error(`Placar invalido (${nome}: ${v}); esperado inteiro 0..${max}.`);
+      }
+    }
+    const nLevels = RULES2.bettingLevels.length;
+    if (!Number.isInteger(sc.acceptedLevel) || sc.acceptedLevel < -1 || sc.acceptedLevel >= nLevels) {
+      throw new Error(`Nivel aceito invalido: ${sc.acceptedLevel} (esperado -1..${nLevels - 1}).`);
+    }
+    if (sc.acceptedLevel >= 0 && sc.lastRaiserTeam === null) {
+      throw new Error("Com aumento aceito, informe qual equipe pediu o ultimo aumento.");
+    }
+    if (sc.acceptedLevel < 0 && sc.lastRaiserTeam !== null) {
+      throw new Error("Sem aumento aceito, nao ha 'ultimo aumento' \u2014 deixe em branco.");
+    }
+    if (st.flags.noTruco && (sc.acceptedLevel >= 0 || sc.pending)) {
+      throw new Error("Mao de onze: nao ha truco (nem aceito, nem pendente).");
+    }
+    if (sc.pending) {
+      const p = sc.pending.proposerSeat;
+      if (p < 0 || p >= RULES2.numPlayers) {
+        throw new Error(`Assento do proponente invalido: ${p}.`);
+      }
+      const pTeam = teamOf(p);
+      if (pTeam === st.myTeam) {
+        throw new Error("A proposta pendente deve vir da equipe adversaria.");
+      }
+      if (sc.lastRaiserTeam === pTeam) {
+        throw new Error(
+          "Equipe que fez o ultimo aumento aceito nao pode propor de novo \u2014 cenario incoerente."
+        );
+      }
+      if (sc.acceptedLevel >= nLevels - 1) {
+        throw new Error("A aposta ja esta no maximo; nao ha proposta possivel.");
+      }
+      if ((p + 1) % RULES2.numPlayers !== sc.seat) {
+        throw new Error(
+          "Quem responde a proposta e o primeiro adversario apos o proponente \u2014 neste cenario nao e voce."
+        );
+      }
+      if (st.acting !== p) {
+        throw new Error(
+          `Proposta pendente fora de hora: a vez de jogar e do assento ${st.acting}, mas o proponente e ${p}.`
+        );
+      }
+    }
+    if (sc.partnerHand) {
+      const partner = (sc.seat + 2) % RULES2.numPlayers;
+      const expected = remainingBySeat(makeBaseView(sc, st))[partner];
+      if (sc.partnerHand.length !== expected) {
+        throw new Error(
+          `Mao do parceiro tem ${sc.partnerHand.length} carta(s); esperado ${expected}.`
+        );
+      }
+      const seen = [
+        sc.vira,
+        ...sc.hand,
+        ...sc.completedVazas.flat(),
+        ...sc.currentVaza
+      ];
+      for (const c of sc.partnerHand) {
+        if (seen.some((s) => cardsEqual(s, c))) {
+          throw new Error(`Carta do parceiro repetida no cenario: ${cardToString(c)}.`);
+        }
+      }
+      for (let i = 0; i < sc.partnerHand.length; i++) {
+        for (let j = i + 1; j < sc.partnerHand.length; j++) {
+          if (cardsEqual(sc.partnerHand[i], sc.partnerHand[j])) {
+            throw new Error(`Carta repetida na mao do parceiro: ${cardToString(sc.partnerHand[i])}.`);
+          }
+        }
+      }
+    }
+  }
+  function makeBaseView(sc, st) {
+    const scores = new Array(RULES2.numTeams).fill(0);
+    scores[st.myTeam] = sc.myScore;
+    scores[st.oppTeam] = sc.oppScore;
+    return {
+      seat: sc.seat,
+      team: st.myTeam,
+      hand: sc.hand,
+      vira: sc.vira,
+      manilha: manilhaRank(sc.vira, RULES2),
+      rules: RULES2,
+      scores,
+      teamOfSeat: TEAM_OF_SEAT,
+      completedVazaPlays: st.completedVazaPlays,
+      completedVazaResults: st.completedResults,
+      currentVazaPlays: st.currentVazaPlays,
+      handValue: st.betting.level < 0 ? st.flags.effectiveBase : currentValue(st.betting, RULES2),
+      blind: st.flags.blind
+    };
+  }
+  function materializeWorlds(view, sc, opts) {
+    const samples = opts.samples ?? 2e3;
+    const seed = opts.seed ?? 42;
+    const n = RULES2.numPlayers;
+    const remaining = remainingBySeat(view);
+    let unknown = unknownCards(view);
+    const partner = (sc.seat + 2) % n;
+    if (sc.partnerHand) {
+      unknown = unknown.filter((c) => !sc.partnerHand.some((p) => cardsEqual(p, c)));
+    }
+    const worlds = [];
+    for (let i = 0; i < samples; i++) {
+      const rng = seededRng3(seed + i);
+      const shuffled = shuffle(unknown, rng);
+      const hands = Array.from({ length: n }, () => []);
+      hands[sc.seat] = view.hand.slice();
+      if (sc.partnerHand) hands[partner] = sc.partnerHand.slice();
+      let idx = 0;
+      for (let s = 0; s < n; s++) {
+        if (s === sc.seat || sc.partnerHand && s === partner) continue;
+        hands[s] = shuffled.slice(idx, idx + remaining[s]);
+        idx += remaining[s];
+      }
+      worlds.push(hands);
+    }
+    return worlds;
+  }
+  function enumerateActions(sc, st) {
+    const notes = [];
+    if (st.flags.blind) {
+      return {
+        mode: "blind",
+        actions: [],
+        notes: [
+          "11\xD711: a mao e jogada fechada (ninguem ve as proprias cartas), vale 1, sem truco \u2014 nao ha decisao a aconselhar."
+        ]
+      };
+    }
+    if (sc.pending) {
+      const proposalIdx = sc.acceptedLevel + 1;
+      const actions2 = [{ type: "accept" }, { type: "run" }];
+      if (proposalIdx < RULES2.bettingLevels.length - 1) {
+        const counter = RULES2.bettingLevels[proposalIdx + 1];
+        actions2.push({ type: "raise", levelIndex: proposalIdx + 1, levelName: counter.name });
+      }
+      return { mode: "pending", actions: actions2, notes };
+    }
+    const nothingPlayed = sc.completedVazas.length === 0 && sc.currentVaza.length === 0;
+    const onzeDecision = st.flags.noTruco && sc.myScore === RULES2.pointsToWin - 1 && nothingPlayed;
+    if (onzeDecision) {
+      if (!sc.partnerHand) {
+        throw new Error(
+          "Mao de onze: informe a mao do parceiro (a dupla de 11 consulta as duas maos)."
+        );
+      }
+      const actions2 = [{ type: "onzeFold" }];
+      if (st.acting === sc.seat) {
+        for (const card of distinctByStrength(sc)) actions2.push({ type: "playCard", card });
+      } else {
+        actions2.push({ type: "onzePlay" });
+        notes.push("Quem abre a mao e outro assento; ao jogar, todos seguem a politica do rollout.");
+      }
+      return { mode: "maoDeOnze", actions: actions2, notes };
+    }
+    if (st.acting !== sc.seat) {
+      throw new Error(
+        `Nao e a sua vez (assento a jogar = ${st.acting}). Complete as jogadas anteriores no cenario.`
+      );
+    }
+    if (st.flags.noTruco && sc.oppScore === RULES2.pointsToWin - 1) {
+      notes.push("Mao de onze deles: assume-se que decidiram jogar (mao vale 3, sem truco).");
+    }
+    const actions = distinctByStrength(sc).map((card) => ({
+      type: "playCard",
+      card
+    }));
+    if (!st.flags.noTruco && canPropose(st.betting, st.myTeam, RULES2)) {
+      const lvl = nextLevel(st.betting, RULES2);
+      if (lvl) actions.push({ type: "raise", levelIndex: lvl.index, levelName: lvl.name });
+    }
+    return { mode: "play", actions, notes };
+  }
+  function distinctByStrength(sc) {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const card of sc.hand) {
+      const s = cardStrength(card, sc.vira, RULES2);
+      if (seen.has(s)) continue;
+      seen.add(s);
+      out.push(card);
+    }
+    return out;
+  }
+  function labelOf(a, sc, st) {
+    switch (a.type) {
+      case "playCard":
+        return `Jogar ${cardToString(a.card)}`;
+      case "raise": {
+        const isCounter = !!sc.pending;
+        const value = RULES2.bettingLevels[a.levelIndex].value;
+        return isCounter ? `Aumentar para ${a.levelName} (${value})` : `Pedir ${a.levelName} (${value})`;
+      }
+      case "accept": {
+        const value = RULES2.bettingLevels[sc.acceptedLevel + 1].value;
+        return `Aceitar (mao passa a valer ${value})`;
+      }
+      case "run": {
+        const forfeit = sc.acceptedLevel < 0 ? st.flags.effectiveBase : RULES2.bettingLevels[sc.acceptedLevel].value;
+        return `Correr (entrega ${forfeit})`;
+      }
+      case "onzePlay":
+        return `Jogar a mao de onze (vale ${RULES2.maoDeOnzeValue})`;
+      case "onzeFold":
+        return `Correr da mao de onze (entrega ${RULES2.baseValue})`;
+    }
+  }
+  function convolveWithTable(pointsDist, sc, table) {
+    const nextMaoSeat = (sc.maoSeat + 1) % RULES2.numPlayers;
+    const myTeamIsMaoNext = teamOf(nextMaoSeat) === teamOf(sc.seat);
+    let p = 0;
+    for (const { delta, p: pd } of pointsDist) {
+      const my = sc.myScore + Math.max(0, delta);
+      const opp = sc.oppScore + Math.max(0, -delta);
+      let pw;
+      if (my >= RULES2.pointsToWin) pw = 1;
+      else if (opp >= RULES2.pointsToWin) pw = 0;
+      else pw = table.pWin(my, opp, myTeamIsMaoNext);
+      p += pd * pw;
+    }
+    return p;
+  }
+  function deterministicOutcome(a, sc, st) {
+    if (a.type === "run") {
+      const forfeit = sc.acceptedLevel < 0 ? st.flags.effectiveBase : RULES2.bettingLevels[sc.acceptedLevel].value;
+      return { winner: st.oppTeam, points: forfeit, reason: "run" };
+    }
+    if (a.type === "onzeFold") {
+      return { winner: st.oppTeam, points: RULES2.baseValue, reason: "fold" };
+    }
+    return null;
+  }
+  async function adviseScenario(scenario, table, opts = {}) {
+    validate(scenario);
+    const st = deriveState(scenario);
+    validateAdvise(scenario, st);
+    const view = makeBaseView(scenario, st);
+    const heroPlayedInCurrent = st.currentVazaPlays.some((p) => p.seat === scenario.seat);
+    const heroPlayed = st.completedVazaPlays.length + (heroPlayedInCurrent ? 1 : 0);
+    const expectedHand = RULES2.cardsPerPlayer - heroPlayed;
+    if (scenario.hand.length !== expectedHand) {
+      throw new Error(
+        `Mao do heroi tem ${scenario.hand.length} carta(s), mas o esperado e ${expectedHand} (${RULES2.cardsPerPlayer} - ${heroPlayed} ja jogada(s)).`
+      );
+    }
+    const { mode, actions, notes } = enumerateActions(scenario, st);
+    const result = {
+      manilha: view.manilha,
+      acting: st.acting,
+      mode,
+      handValue: view.handValue,
+      actions: [],
+      recommended: null,
+      notes
+    };
+    if (actions.length === 0) return result;
+    const policy = opts.policy ?? "melhorada_5";
+    const playerRng = seededRng3((opts.seed ?? 42) + 7);
+    const player = makePolicyPlayer(policy, playerRng);
+    const worlds = materializeWorlds(view, scenario, opts);
+    for (const action of actions) {
+      const det = deterministicOutcome(action, scenario, st);
+      const counts = /* @__PURE__ */ new Map();
+      let win = 0;
+      let tie = 0;
+      let loss = 0;
+      let samples;
+      if (det) {
+        samples = 1;
+        const delta = det.winner === null ? 0 : det.winner === st.myTeam ? det.points : -det.points;
+        counts.set(delta, 1);
+        if (det.winner === null) tie = 1;
+        else if (det.winner === st.myTeam) win = 1;
+        else loss = 1;
+      } else {
+        let actionView = view;
+        let betting = st.betting;
+        let opening;
+        let playedCard = null;
+        if (action.type === "playCard") {
+          playedCard = action.card;
+          const syntheticPlays = [
+            ...st.currentVazaPlays.map((p) => ({ ...p })),
+            { seat: scenario.seat, card: action.card }
+          ];
+          actionView = { ...view, currentVazaPlays: syntheticPlays };
+        } else if (action.type === "raise") {
+          if (scenario.pending) {
+            betting = acceptRaise(betting, teamOf(scenario.pending.proposerSeat), RULES2);
+          }
+          opening = { proposerSeat: scenario.seat };
+        } else if (action.type === "accept") {
+          betting = acceptRaise(betting, teamOf(scenario.pending.proposerSeat), RULES2);
+        }
+        samples = worlds.length;
+        for (const hands of worlds) {
+          const worldHands = hands.map((h, s) => {
+            if (playedCard !== null && s === scenario.seat) {
+              const idx = h.findIndex((c) => cardsEqual(c, playedCard));
+              return h.filter((_, j) => j !== idx);
+            }
+            return h.slice();
+          });
+          const outcome = await playoutWorldWithBetting(
+            actionView,
+            worldHands,
+            player,
+            betting,
+            st.flags,
+            st.currentLeader,
+            opening
+          );
+          const delta = outcome.winner === null ? 0 : outcome.winner === st.myTeam ? outcome.points : -outcome.points;
+          counts.set(delta, (counts.get(delta) ?? 0) + 1);
+          if (outcome.winner === null) tie++;
+          else if (outcome.winner === st.myTeam) win++;
+          else loss++;
+        }
+      }
+      const denom = det ? 1 : worlds.length || 1;
+      const pointsDist = [...counts.entries()].map(([delta, c]) => ({ delta, p: c / denom })).sort((a, b) => b.delta - a.delta);
+      const evPoints = pointsDist.reduce((s, d) => s + d.delta * d.p, 0);
+      const pWinMatch = convolveWithTable(pointsDist, scenario, table);
+      result.actions.push({
+        action,
+        label: labelOf(action, scenario, st),
+        pWinHand: win / denom,
+        pTieHand: tie / denom,
+        pLossHand: loss / denom,
+        pointsDist,
+        evPoints,
+        pWinMatch,
+        samples
+      });
+    }
+    result.actions.sort((a, b) => b.pWinMatch - a.pWinMatch || b.evPoints - a.evPoints);
+    result.recommended = result.actions[0] ?? null;
+    return result;
+  }
+
+  // src/analysis/matchTable.json
+  var matchTable_default = { policy: "melhorada_5", samplesPerState: 5e3, seedBase: 20260726, pointsToWin: 12, pWinTeam0: [[[0.4944928175705463, 0.4976467426495573], [0.4668045164479183, 0.47199984776008397], [0.4315714353013053, 0.43640055709405756], [0.4039978639946031, 0.40354805074370403], [0.36811036512523493, 0.37219479677698725], [0.33356402844883387, 0.3348967670071802], [0.2954389809540475, 0.298048247881431], [0.2659992373517819, 0.26419027683988977], [0.22502437065695421, 0.2236181304806974], [0.17580004869880722, 0.17932541001810404], [0.12809994251877146, 0.12656760583348034], [0.04151536725817216, 0.04308662020941456]], [[0.5236590215616765, 0.5284200974465151], [0.4999369531278578, 0.5002354578614097], [0.4656300803185474, 0.46634824892294974], [0.42898913448834536, 0.4370971972340856], [0.3978841155901387, 0.40099898903102527], [0.35585015019278987, 0.36448813477678554], [0.3216408805936834, 0.3208981324102004], [0.2932838467012176, 0.2907369456737445], [0.2464575131690078, 0.2452525190471801], [0.2003718290223047, 0.19727858567553], [0.14290625280477787, 0.14916862858815852], [0.0539896314868274, 0.05269258370984205]], [[0.5612944157355952, 0.559801591484697], [0.5305583559733648, 0.5359713895948762], [0.4990350671592509, 0.5018516903707905], [0.46109980997839767, 0.4704020067300449], [0.42773761836175345, 0.4346485716633127], [0.38956240445836415, 0.3913381644128716], [0.35422029719511405, 0.3570487054059687], [0.32256070420540706, 0.3230046642860118], [0.2738210936426792, 0.27219916222204793], [0.22579346795618216, 0.22916683086982093], [0.17302459924860403, 0.16881778441462622], [0.0658437832421409, 0.06803473624276088]], [[0.5915350812241745, 0.5959500229142206], [0.5641563199668509, 0.5669668221177935], [0.5347191095491296, 0.5314998284159216], [0.49609000776346235, 0.4996600468356154], [0.46435005922355954, 0.4680445657950143], [0.4233319442141646, 0.42991906474951974], [0.38011049428174265, 0.3895369595884229], [0.348819217372127, 0.3490499571726286], [0.2995174522206177, 0.3061611839660694], [0.25906062756466347, 0.25493683843161125], [0.19227245223964604, 0.2047062041732683], [0.08537311290073188, 0.08372756952487972]], [[0.6228223018484242, 0.6275844911399232], [0.5958450301898026, 0.598139060825078], [0.5618616360060157, 0.567177338005233], [0.5339172990388923, 0.5282414398658389], [0.49245336834898296, 0.504431142481147], [0.45820850228110366, 0.4585049494676301], [0.4077394771266629, 0.41626152584656767], [0.37497972293559767, 0.37817335096759463], [0.3276899042074442, 0.32952450270099526], [0.27285378692605194, 0.2786934822036512], [0.21882031309412747, 0.221255216248731], [0.10548760108116162, 0.10778814085163688]], [[0.6638086026779253, 0.6646622517490093], [0.6365012352660945, 0.6384855805460072], [0.6047800529853985, 0.6102582312786282], [0.566727139708084, 0.5798288682421071], [0.5423405743633591, 0.5377038173103619], [0.49670282973871216, 0.5006322529411252], [0.45256602412454605, 0.45503681447917516], [0.4137758442383519, 0.42773674882711454], [0.36317163394974045, 0.36964529532797397], [0.3128650498703119, 0.31455444533126214], [0.2568710416133863, 0.25551669552063], [0.134470400483199, 0.13432660566492155]], [[0.6956465238023659, 0.6989392140292342], [0.6771198662857657, 0.6795684783719448], [0.6483021962725614, 0.6483525276215775], [0.6103578911306766, 0.6148640565642696], [0.576449263244977, 0.5913771305071146], [0.545174878137271, 0.5453708125270958], [0.49684013743593397, 0.5027134970940716], [0.4662944829417529, 0.46557238405293966], [0.41355573426726977, 0.4189871891305867], [0.35157210585057763, 0.3656247983100429], [0.29658411525712547, 0.30472405457547785], [0.16697289386333286, 0.17239779908655348]], [[0.7312502073394831, 0.7323263957897451], [0.709270138284979, 0.7119375543008747], [0.6747160647795278, 0.6802381044852639], [0.6450298388306095, 0.6468085195674818], [0.6191880486673208, 0.6221715800841698], [0.57511066783735, 0.5853285252113956], [0.5304270060651575, 0.5323060105259166], [0.5004819693913555, 0.5051442763594071], [0.44408629419931755, 0.45298979933598066], [0.3798815691976264, 0.38714594814382036], [0.3267399330979747, 0.3327305169224111], [0.21244501286703898, 0.2103814458805777]], [[0.7740659719805261, 0.7761962065923314], [0.7511938145807997, 0.7550972345786211], [0.7260621030596314, 0.7270348689674758], [0.6981469071373222, 0.6941283312466197], [0.667652628489397, 0.6692421879979942], [0.6280583147701082, 0.6318602217095955], [0.5816252130201335, 0.5857725173931921], [0.5480881016191333, 0.5541097483173402], [0.49299759357914325, 0.5029768599722595], [0.4276193297844098, 0.4367671577308598], [0.3785931280432351, 0.39321009139621826], [0.26726425324813463, 0.26891834849922425]], [[0.8174908043932891, 0.8176452398520213], [0.7990538816881754, 0.7981816297586648], [0.7714103264587622, 0.7760218090379749], [0.7465198036050075, 0.7438757025346093], [0.7184818130756399, 0.7220946054198923], [0.685635120992394, 0.6829450371981107], [0.6314032500430227, 0.6428183027303231], [0.6133827832014064, 0.6114456784385162], [0.5626091623433508, 0.564199678279992], [0.48630086649267096, 0.48598723703911983], [0.45623988327194065, 0.46568554593348904], [0.3471228168829077, 0.3457618848321141]], [[0.8668235790189275, 0.8674588204829975], [0.8502628613719405, 0.8533674119939623], [0.8244540629703873, 0.8270323726339994], [0.7962520476504358, 0.7967040472933746], [0.7723487862980912, 0.7787731935798854], [0.7385838662055347, 0.7417081049102594], [0.6894627197341175, 0.6935515687425221], [0.6560775759695812, 0.6671061653847901], [0.5990402675611753, 0.6185767098102708], [0.5273017216749775, 0.5221081261929204], [0.48946282653667195, 0.49336776912378033], [0.40574550956946115, 0.41631650902198114]], [[0.9584072798887292, 0.958102998311683], [0.9471360494729717, 0.9486986696255808], [0.9341666252052366, 0.9342024756574838], [0.9155804269446689, 0.9181937509028077], [0.8946416677563225, 0.8939924907307727], [0.8650927622142383, 0.8685287739236184], [0.8307142202108508, 0.8334883087477856], [0.7870795139773966, 0.7866950213660937], [0.7244741929540939, 0.7252635692394696], [0.6457546185405703, 0.6538053791334055], [0.5882430116691615, 0.5901078302609397], [0.49930009991601204, 0.5004995800599497]]] };
+
+  // src/analysis/matchTable.ts
+  var MATCH_TABLE_DATA = matchTable_default;
+  function loadMatchTable(data = MATCH_TABLE_DATA) {
+    const P = data.pointsToWin;
+    return {
+      pWin(myScore, oppScore, myTeamIsMao) {
+        if (myScore >= P) return 1;
+        if (oppScore >= P) return 0;
+        const row = data.pWinTeam0[myScore]?.[oppScore];
+        if (!row) {
+          throw new Error(`Tabela de partida sem o estado ${myScore}x${oppScore}.`);
+        }
+        return row[myTeamIsMao ? 0 : 1];
+      }
     };
   }
   return __toCommonJS(index_exports);

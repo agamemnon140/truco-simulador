@@ -89,7 +89,7 @@ function alternatingTeams(n: number): TeamId[] {
  * rotacao do lider, e calcula o resultado de cada vaza completa. Devolve tambem o
  * lider da vaza atual.
  */
-function buildPlays(
+export function buildPlays(
   scenario: CalcScenario,
   teamOfSeat: readonly TeamId[],
 ): {
@@ -129,7 +129,7 @@ function buildPlays(
 }
 
 /** Valida o cenario e lanca mensagens claras para a UI exibir. */
-function validate(scenario: CalcScenario): void {
+export function validate(scenario: CalcScenario): void {
   const n = RULES.numPlayers;
   const cpp = RULES.cardsPerPlayer;
 
