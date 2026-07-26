@@ -328,6 +328,7 @@
       <button id="btn-newgame">Novo jogo</button>
       <button id="btn-campaign">🏆 Modo Campanha</button>
       <button id="btn-highscore">🏅 Recordes</button>
+      <button id="btn-advisor">🧠 Conselheiro</button>
       <button id="btn-options">Opções</button>
       <button id="btn-info">Info</button>
       <button id="btn-quit">Sair</button>
@@ -4333,6 +4334,13 @@ var Truco = (() => {
     $("opt-calc").onchange = () => { opts.calc = $("opt-calc").checked; saveOpts(); };
 
     // ---------- navegação ----------
+    // Conselheiro: página própria. O caminho depende de onde o app está sendo
+    // servido — index.html da raiz (Pages / duplo clique) -> web/advisor.html;
+    // web/index.html (dois arquivos) -> advisor.html ao lado.
+    $("btn-advisor").onclick = () => {
+      const inWebDir = /\/web\/(index\.html)?$/.test(location.pathname);
+      window.open(inWebDir ? "advisor.html" : "web/advisor.html", "_blank");
+    };
     $("btn-newgame").onclick = () => { renderSeatRows(); showScreen("screen-newgame"); };
     $("btn-options").onclick = () => showScreen("screen-options");
     $("btn-info").onclick = () => showScreen("screen-info");
