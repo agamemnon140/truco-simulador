@@ -60,6 +60,9 @@ npm run advise     # demo do conselheiro em três cenários de sanidade
 npm run matchtable # regenera a tabela de partida (P de vencer o jogo por placar)
 ```
 
+Os testes também rodam no GitHub, a cada push na `main` e em todo pull request
+(`.github/workflows/testes.yml`).
+
 ### Versão HTML (assistir bots no navegador)
 
 Página estilo terminal (só texto) que roda uma simulação entre bots usando o
